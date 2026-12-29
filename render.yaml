@@ -1,0 +1,28 @@
+services:
+  - type: web
+    name: drozd-tracker-bot
+    runtime: node
+    plan: free
+    region: frankfurt
+    buildCommand: node --test tests/*.test.mjs
+    startCommand: node src/index.mjs
+    healthCheckPath: /healthz
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: BOT_TOKEN
+        sync: false
+      - key: ALLOWED_USERNAMES
+        value: drozdmanager
+      - key: ALLOWED_USER_IDS
+        sync: false
+      - key: WEBHOOK_SECRET
+        generateValue: true
+      - key: TABLE_SECRET
+        generateValue: true
+      - key: TIMEZONE
+        value: Europe/Kyiv
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_KEY
+        sync: false
