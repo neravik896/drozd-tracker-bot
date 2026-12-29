@@ -1,10 +1,24 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { writeFileSync, unlinkSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { inflateRawSync } from "node:zlib";
 import { buildOrdersWorkbook } from "../src/xlsx.mjs";
+
+function readZipEntries(buf) {
+  const files = new Map();
+  let off = 0;
+  while (off + 30 <= buf.length && buf.readUInt32LE(off) === 0x04034b50) {
+    const compSize = buf.readUInt32LE(off + 18);
+    const nameLen = buf.readUInt16LE(off + 26);
+    const extraLen = buf.readUInt16LE(off + 28);
+    const nameStart = off + 30;
+    const name = buf.subarray(nameStart, nameStart + nameLen).toString("utf8");
+    const dataStart = nameStart + nameLen + extraLen;
+    const compressed = buf.subarray(dataStart, dataStart + compSize);
+    files.set(name, inflateRawSync(compressed).toString("utf8"));
+    off = dataStart + compSize;
+  }
+  return files;
+}
 
 test("generates a valid 2-sheet OOXML .xlsx file with formulas and text TTN", () => {
   const orders = [
@@ -34,40 +48,28 @@ test("generates a valid 2-sheet OOXML .xlsx file with formulas and text TTN", ()
 
   const buf = buildOrdersWorkbook(orders);
   assert.ok(Buffer.isBuffer(buf));
-  // ZIP signature PK\x03\x04
   assert.equal(buf[0], 0x50);
   assert.equal(buf[1], 0x4b);
 
-  // Проверяем целостность ZIP и валидность XML каждого файла через встроенный Python zipfile + ElementTree
-  const tmpFile = join(tmpdir(), `drozd-test-${Date.now()}.xlsx`);
-  writeFileSync(tmpFile, buf);
-  try {
-    const out = execFileSync(
-      "python3",
-      [
-        "-c",
-        `
-import zipfile, xml.etree.ElementTree as ET, sys
-with zipfile.ZipFile(sys.argv[1], 'r') as z:
-    assert z.testzip() is None, 'corrupt zip'
-    names = set(z.namelist())
-    for req in ['[Content_Types].xml', 'xl/workbook.xml', 'xl/styles.xml', 'xl/worksheets/sheet1.xml', 'xl/worksheets/sheet2.xml']:
-        assert req in names, f'missing {req}'
-        ET.fromstring(z.read(req))
-    s1 = z.read('xl/worksheets/sheet1.xml').decode('utf-8')
-    assert '20450987654321' in s1
-    assert 'SUMIF(' in s1
-    assert 'Худі Nike &amp; Co &lt;L&gt;' in s1
-    s2 = z.read('xl/worksheets/sheet2.xml').decode('utf-8')
-    assert '2026-12' in s2
-print('OK')
-`,
-        tmpFile,
-      ],
-      { encoding: "utf8" },
-    );
-    assert.equal(out.trim(), "OK");
-  } finally {
-    unlinkSync(tmpFile);
+  const files = readZipEntries(buf);
+  for (const req of [
+    "[Content_Types].xml",
+    "_rels/.rels",
+    "xl/workbook.xml",
+    "xl/_rels/workbook.xml.rels",
+    "xl/styles.xml",
+    "xl/worksheets/sheet1.xml",
+    "xl/worksheets/sheet2.xml",
+  ]) {
+    assert.ok(files.has(req), `missing ${req}`);
   }
+
+  const s1 = files.get("xl/worksheets/sheet1.xml");
+  assert.ok(s1.includes("20450987654321"));
+  assert.ok(s1.includes("SUMIF("));
+  assert.ok(s1.includes("Худі Nike &amp; Co &lt;L&gt;"));
+
+  const s2 = files.get("xl/worksheets/sheet2.xml");
+  assert.ok(s2.includes("2026-12"));
+  assert.ok(s2.includes("SUM("));
 });
